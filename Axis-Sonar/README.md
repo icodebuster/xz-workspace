@@ -1,8 +1,8 @@
 # Axis-Sonar
 
-Local SonarQube analysis of `../Axis-ERP` (Simon's Axis code), kept in its own
-folder so `Axis-ERP` stays an untouched copy of `main`. Nothing is ever
-written into `Axis-ERP`'s tracked files.
+Local SonarQube analysis and security reports for `../Axis-ERP` (Simon's Axis
+code), kept in their own folder so `Axis-ERP` stays an untouched copy of
+`main`. Nothing is ever written into `Axis-ERP`'s tracked files.
 
 This folder is tracked in the workspace repo, so it reaches every Mac with a
 `git pull`. Kept out of git (see the workspace `.gitignore`): `.env.sonar` (the
@@ -24,18 +24,86 @@ first, and `/scan-code --skip-tests` is the quick version.
 `bin/sonar scan --skip-tests` reuses the last coverage; `--system` adds the
 system tests (needs Chrome). `bin/sonar help` lists everything.
 
+## Security reports
+
+`bin/security` runs free security scanners against Axis-ERP and writes their
+reports to `reports/security/<date_time>/`, with a `summary.md` that's also
+printed at the end. It doesn't need the SonarQube server, only Docker
+(OrbStack) and Axis-ERP's Ruby.
+
+```sh
+bin/security scan                # code, gems and secrets: the everyday run, a few minutes
+bin/security scan image          # the same plus the Docker image (5 to 10 minutes more)
+bin/security summary             # print the latest summary again
+open reports/security/latest     # the folder with every report
+```
+
+| Command | Tools | What it finds | Reports |
+| --- | --- | --- | --- |
+| `code` | Brakeman 8.1.1 (Simon's version) and Semgrep CE | Rails security flaws; risky patterns in Ruby, JavaScript, the Dockerfile and GitHub workflows | `brakeman.html`, `brakeman.json`, `semgrep.json`, `semgrep.sarif` |
+| `gems` | bundler-audit 0.9.3 and OSV-Scanner | Gems with published vulnerabilities, from the Ruby Advisory Database and the OSV / GitHub databases | `bundler-audit.json`, `osv.json` |
+| `secrets` | Gitleaks | Passwords, keys and tokens in any commit on any branch, values redacted | `gitleaks.json` |
+| `image` | Docker build, Syft, Grype | Vulnerable Debian packages and gems inside the image Simon's Dockerfile builds | `sbom.cdx.json`, `grype.txt`, `grype.json` |
+| `web URL` | ZAP baseline | Missing security headers, cookie flags and similar, from a passive look at a running Axis | `zap.html`, `zap.json` |
+
+`scan` is `code gems secrets`. Commands combine into one run, for example
+`bin/security code gems`. Each tool's output is in `<tool>.log` in the run folder.
+
+**How the scans are kept safe**
+
+- The scanners never see Axis-ERP itself. Each run takes a snapshot of the
+  committed code (`git archive HEAD`, so no `.env`, keys, `log/` or `tmp/`).
+  Gitleaks reads only `.git`, mounted read-only, with no network.
+- Every scanner image is pinned by digest in `bin/security`. The containers
+  run as you, with all Linux capabilities dropped, and get no secrets.
+- No Axis code leaves the Mac. The network is used only to download Semgrep's
+  rules (metrics off) and the vulnerability databases; OSV-Scanner and Grype
+  then check the gems and packages locally.
+- Gitleaks findings are redacted, but they still show where a secret was
+  committed. Keep `reports/` on this Mac (it's git-ignored) and don't paste
+  `gitleaks.json` anywhere.
+- Trivy is not used: its March 2026 releases were reported compromised in a
+  supply-chain attack. Syft and Grype do the same job.
+
+**The web scan (`bin/security web`)**
+
+- Only `axis-dev.xzibit.com.au`, or a local Axis on `localhost`. Production
+  (`axis.xzibit.com.au`) is refused, and so is any other host.
+- Only once Simon has agreed. For axis-dev it asks you to confirm that, so it
+  runs only in your own terminal, not through Claude.
+- Passive and gentle: a 2-thread crawl of at most 2 minutes that follows links
+  only, then ZAP's passive checks on what came back. No form is filled in or
+  submitted, so no sign-in attempts and no password-reset emails. It isn't
+  logged in, so it sees the sign-in page and public routes only.
+- ZAP's image is 3.6 GB and downloads on the first run.
+
+**Upkeep**
+
+- `bin/security pull` downloads the pinned images (all but ZAP's), on a new Mac
+  or before going offline.
+- To upgrade a scanner: `docker pull <name>:<new tag>`, then
+  `docker inspect --format '{{index .RepoDigests 0}}' <name>:<new tag>`, and
+  paste the new tag and digest into `bin/security`.
+- Brakeman and bundler-audit come from Axis-ERP's own lock, so they move
+  when Simon updates them.
+- `bin/security image` leaves the built image `axis-erp-security-scan` behind
+  so the next build is quicker. `docker image rm axis-erp-security-scan` removes it.
+- The vulnerability databases are cached in `reports/security/.cache/`.
+
 ## What's here
 
 | File | What it does |
 | --- | --- |
-| `bin/sonar` | Every command. Runs Ruby inside `Axis-ERP`, with this folder's Gemfile |
+| `bin/sonar` | Every SonarQube command. Runs Ruby inside `Axis-ERP`, with this folder's Gemfile |
+| `bin/security` | Every security report command, and the pinned scanner images |
+| `security_summary.rb` | Turns one security run's reports into its `summary.md` |
 | `compose.yml` | The server: SonarQube Community Build plus its own Postgres, on 127.0.0.1 only |
 | `sonar-project.properties` | What's analysed, excluded, and left out of coverage (paths relative to `Axis-ERP`) |
 | `Gemfile` | `Axis-ERP`'s Gemfile plus SimpleCov |
 | `Gemfile.lock` | Copy of `Axis-ERP`'s lock, refreshed on every run, plus SimpleCov |
 | `coverage.rb` | Starts SimpleCov before Rails, instead of editing `test_helper.rb` |
 | `.env.sonar` | `SONAR_HOST_URL` and the analysis token. Owner-only, never share |
-| `reports/` | Output of each run: `coverage/` (open `coverage/index.html`), `rubocop.json`, `brakeman.json`, scanner work files |
+| `reports/` | Output of each run: `coverage/` (open `coverage/index.html`), `rubocop.json`, `brakeman.json`, scanner work files, and `security/` (one folder per `bin/security` run) |
 
 ## How it leaves Axis-ERP alone
 

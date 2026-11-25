@@ -1,0 +1,305 @@
+#!/usr/bin/env bash
+# Security reports for Axis: scans ../Axis-ERP without editing it.
+#
+#   bin/security scan            code, gems and secrets (the everyday run, a few minutes)
+#   bin/security code            Brakeman (Rails security) and Semgrep (code patterns)
+#   bin/security gems            bundler-audit and OSV-Scanner (gems with known vulnerabilities)
+#   bin/security secrets         Gitleaks (secrets anywhere in git history, values redacted)
+#   bin/security image           builds Axis-ERP's Docker image, then Syft (SBOM) and Grype
+#                                (OS packages and gems inside it). 5 to 10 minutes
+#   bin/security web URL         ZAP baseline: a passive scan of a running Axis. Only
+#                                axis-dev or a local Axis, and only once Simon has agreed
+#   bin/security summary [RUN]   print the summary of the latest run (or reports/security/RUN)
+#   bin/security pull            download the pinned scanner images (not ZAP's, 3.6 GB)
+#
+# Commands combine into one run: bin/security scan image, bin/security code gems.
+# Each run writes reports/security/<date_time>/: every tool's report, a log per
+# tool and summary.md. reports/security/latest points at the newest run.
+#
+# Axis-ERP is never edited, and the scanners never see it directly. They get a
+# snapshot of the committed code (git archive HEAD: no .env, keys, log/ or tmp/),
+# and Gitleaks gets only the .git folder, read-only. Containers run as you, with
+# no extra privileges and no secrets. No Axis code leaves this Mac: the network
+# is used only to download rules and vulnerability databases (and, for web, to
+# reach the address you give).
+#
+# Needs: Docker (OrbStack), and Axis-ERP's Ruby (rbenv) for Brakeman and bundler-audit.
+# Another checkout: AXIS_DIR=/path/to/axis bin/security scan
+# Full guide: README.md, "Security reports"
+set -euo pipefail
+cd "$(dirname "$0")/.."
+DIR="$PWD"
+AXIS="$(cd "${AXIS_DIR:-$DIR/../Axis-ERP}" && pwd)"
+ROOT="$DIR/reports/security"
+
+# Scanner images, pinned by digest (the tag is only for reading). To upgrade one:
+#   docker pull <name>:<new tag>
+#   docker inspect --format '{{index .RepoDigests 0}}' <name>:<new tag>
+# and paste the new tag and digest here. Trivy is left out on purpose (README).
+GITLEAKS_IMAGE="ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f"
+OSV_IMAGE="ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde"
+SEMGREP_IMAGE="semgrep/semgrep:1.186.0@sha256:6e1b04340e60e910fbb4ddbf3c857ab0918f064417ad5ac530014ccb3cf8c8f1"
+SYFT_IMAGE="anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
+GRYPE_IMAGE="anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c"
+ZAP_IMAGE="ghcr.io/zaproxy/zaproxy:stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af" # 2.17.0, 2 Nov 2026
+
+# Semgrep rule sets (downloaded from the Semgrep Registry; no code is sent).
+SEMGREP_RULES=(p/ruby p/javascript p/dockerfile p/github-actions)
+
+# bin/security web scans only these hosts. Never production.
+WEB_HOSTS=(axis-dev.xzibit.com.au localhost 127.0.0.1)
+PRODUCTION_HOST="axis.xzibit.com.au"
+
+IMAGE_TAG="axis-erp-security-scan:latest" # the image bin/security image builds
+
+say()  { echo "→ $*"; }
+warn() { echo "! $*" >&2; }
+die()  { echo "✗ $*" >&2; exit 1; }
+
+FAILED=0
+RUN=""
+WORK=""
+SRC=""
+
+need_docker() {
+  command -v docker >/dev/null || die "Docker isn't installed."
+  docker info >/dev/null 2>&1 || die "Docker isn't running (start OrbStack)."
+}
+
+# A scanner container: runs as you (so files it writes are yours and git
+# trusts the repo), drops every Linux capability, can't gain new ones. Its
+# /tmp (and home) is a folder in this run's work area, deleted afterwards.
+dock() {
+  mkdir -p "$WORK/tmp"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$WORK/tmp:/tmp" -e HOME=/tmp -e TMPDIR=/tmp \
+    --cap-drop ALL --security-opt no-new-privileges "$@"
+}
+
+# Ruby commands run inside Axis-ERP (so rbenv picks its .ruby-version) with
+# this folder's Gemfile, so Axis-ERP's Gemfile.lock is never rewritten. The
+# same gem versions as main, so Brakeman and bundler-audit match Simon's CI.
+in_axis() { (cd "$AXIS" && BUNDLE_GEMFILE="$DIR/Gemfile" "$@"); }
+
+GEMS_SYNCED=false
+sync_gems() {
+  $GEMS_SYNCED && return
+  GEMS_SYNCED=true
+  [[ -f "$AXIS/Gemfile.lock" ]] || die "No Gemfile.lock in $AXIS."
+  cp "$AXIS/Gemfile.lock" "$DIR/Gemfile.lock"
+  in_axis bundle install --quiet \
+    || die "bundle install failed (is Axis-ERP's Ruby installed? rbenv install -s \$(cat $AXIS/.ruby-version))"
+}
+
+start_run() {
+  mkdir -p "$ROOT"
+  RUN="$ROOT/$(date +%Y-%m-%d_%H%M%S)"
+  WORK="$ROOT/.work-$$"
+  mkdir -p "$RUN" "$WORK"
+  trap 'rm -rf "$WORK"' EXIT
+  ln -sfn "$(basename "$RUN")" "$ROOT/latest"
+  echo "started=$(date '+%-d %b %Y, %-I:%M %p')" > "$RUN/run.txt"
+  # A web scan sees whatever is deployed, not the code here.
+  [[ "${1:-}" == web ]] || echo "commit=$(git -C "$AXIS" log -1 --format='%h (%ad) %s' --date=short)" >> "$RUN/run.txt"
+  : > "$RUN/steps.txt"
+}
+
+# The committed code at HEAD, extracted once per run. Only tracked files, so
+# no .env, master.key, log/ or tmp/.
+snapshot() {
+  [[ -n "$SRC" ]] && return
+  [[ -z "$(git -C "$AXIS" status --porcelain --untracked-files=no)" ]] \
+    || warn "Axis-ERP has uncommitted changes. Only the committed code (HEAD) is scanned."
+  SRC="$WORK/src"
+  mkdir -p "$SRC"
+  git -C "$AXIS" archive --format=tar HEAD | tar -x -C "$SRC"
+}
+
+# step NAME REPORT COMMAND...: runs one tool with its output in NAME.log. It
+# counts as done if it wrote REPORT as valid JSON (scanners exit non-zero when
+# they find something, so the exit code alone says little). A failed step is
+# recorded and the run carries on with the rest.
+step() {
+  local name="$1" report="$2"; shift 2
+  say "$name …"
+  local status=0
+  "$@" > "$RUN/$name.log" 2>&1 || status=$?
+  if [[ -s "$RUN/$report" ]] && ruby -rjson -e 'JSON.parse(File.read(ARGV[0]))' "$RUN/$report" 2>/dev/null; then
+    echo "$name ok" >> "$RUN/steps.txt"
+  else
+    echo "$name failed" >> "$RUN/steps.txt"
+    warn "$name failed (exit $status). Its log: $RUN/$name.log"
+    FAILED=1
+  fi
+}
+
+# --- the scans -------------------------------------------------------------------
+
+run_brakeman() {
+  # Not bin/brakeman: it forces --ensure-latest, which writes no report at all
+  # whenever a newer Brakeman is out. Uses Axis-ERP's config/brakeman.ignore.
+  in_axis bundle exec brakeman "$SRC" --quiet --no-pager --no-exit-on-warn --no-exit-on-error \
+    -o "$RUN/brakeman.json" -o "$RUN/brakeman.html"
+}
+
+run_semgrep() {
+  local configs=()
+  for rules in "${SEMGREP_RULES[@]}"; do configs+=(--config "$rules"); done
+  dock -v "$SRC:/src:ro" -v "$RUN:/out" -w /src "$SEMGREP_IMAGE" \
+    semgrep scan --metrics=off --disable-version-check "${configs[@]}" \
+    --json-output=/out/semgrep.json --sarif-output=/out/semgrep.sarif .
+}
+
+run_bundler_audit() {
+  # --update refreshes the Ruby Advisory Database (in ~/.local/share), and the
+  # ignore list is Simon's config/bundler-audit.yml, as in his CI.
+  in_axis bundle exec bundler-audit check "$SRC" --update --config config/bundler-audit.yml \
+    --format json --output "$RUN/bundler-audit.json"
+}
+
+run_osv() {
+  # Downloads the OSV database and checks against it here, so the gem list
+  # isn't sent to the OSV API.
+  mkdir -p "$ROOT/.cache/osv"
+  dock -v "$SRC:/src:ro" -v "$RUN:/out" -v "$ROOT/.cache/osv:/cache" \
+    -e OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/cache "$OSV_IMAGE" \
+    scan source --lockfile /src/Gemfile.lock --offline-vulnerabilities --download-offline-databases \
+    --format json --output-file /out/osv.json
+}
+
+run_gitleaks() {
+  # Every commit on every branch in Axis-ERP's .git (read-only), with no
+  # network. --redact keeps secret values out of the report.
+  dock --network none -v "$AXIS/.git:/repo:ro" -v "$RUN:/out" "$GITLEAKS_IMAGE" \
+    git /repo --redact --no-banner --exit-code 0 \
+    --report-format json --report-path /out/gitleaks.json
+}
+
+run_syft() {
+  dock --network none -v "$WORK:/in:ro" -v "$RUN:/out" -e SYFT_CHECK_FOR_APP_UPDATE=false "$SYFT_IMAGE" \
+    scan docker-archive:/in/image.tar -o syft-json=/out/sbom.syft.json -o cyclonedx-json=/out/sbom.cdx.json
+}
+
+run_grype() {
+  # The database download needs the network; the scan itself doesn't.
+  mkdir -p "$ROOT/.cache/grype"
+  local env=(-e GRYPE_DB_CACHE_DIR=/cache -e GRYPE_CHECK_FOR_APP_UPDATE=false)
+  dock -v "$ROOT/.cache/grype:/cache" "${env[@]}" "$GRYPE_IMAGE" db update
+  dock --network none -v "$RUN:/out" -v "$ROOT/.cache/grype:/cache" "${env[@]}" \
+    -e GRYPE_DB_AUTO_UPDATE=false "$GRYPE_IMAGE" \
+    sbom:/out/sbom.syft.json -o json=/out/grype.json -o table=/out/grype.txt
+}
+
+do_code()    { snapshot; sync_gems; step brakeman brakeman.json run_brakeman; step semgrep semgrep.json run_semgrep; }
+do_gems()    { snapshot; sync_gems; step bundler-audit bundler-audit.json run_bundler_audit; step osv osv.json run_osv; }
+do_secrets() { step gitleaks gitleaks.json run_gitleaks; }
+
+do_image() {
+  snapshot
+  say "image-build (Axis-ERP's Dockerfile; 5 to 10 minutes the first time) …"
+  # --pull: today's base image, as a fresh deploy would get.
+  if docker build --pull -t "$IMAGE_TAG" "$SRC" > "$RUN/image-build.log" 2>&1 \
+     && docker save "$IMAGE_TAG" -o "$WORK/image.tar" >> "$RUN/image-build.log" 2>&1; then
+    echo "image-build ok" >> "$RUN/steps.txt"
+    step syft sbom.syft.json run_syft
+    rm -f "$WORK/image.tar"
+    if grep -q "^syft ok" "$RUN/steps.txt"; then step grype grype.json run_grype; fi
+  else
+    echo "image-build failed" >> "$RUN/steps.txt"
+    warn "The Docker build failed. Its log: $RUN/image-build.log"
+    FAILED=1
+  fi
+}
+
+# --- commands --------------------------------------------------------------------
+
+cmd_run() {
+  local wanted=() s
+  for s in "$@"; do
+    case "$s" in
+      scan) wanted+=(code gems secrets) ;;
+      code|gems|secrets|image) wanted+=("$s") ;;
+      web) die "web runs on its own: bin/security web URL" ;;
+      *) die "Unknown command: $s (bin/security help)" ;;
+    esac
+  done
+  need_docker
+  start_run
+  say "Scanning $AXIS at $(git -C "$AXIS" log -1 --format='%h (%ad) %s' --date=short)"
+  local done_list=" "
+  for s in "${wanted[@]}"; do
+    [[ "$done_list" == *" $s "* ]] && continue
+    done_list+="$s "
+    "do_$s"
+  done
+  echo
+  ruby "$DIR/security_summary.rb" "$RUN"
+  exit "$FAILED"
+}
+
+cmd_web() {
+  local url="${1:-}"
+  [[ -n "$url" ]] || die "Give the address, e.g. bin/security web https://axis-dev.xzibit.com.au"
+  local host
+  host="$(ruby -ruri -e 'u = URI(ARGV[0]); abort unless %w[http https].include?(u.scheme); puts u.host.downcase' "$url" 2>/dev/null)" \
+    || die "Not a web address: $url"
+  [[ "$host" != "$PRODUCTION_HOST" ]] || die "Never production. Use https://axis-dev.xzibit.com.au."
+  local ok=false h
+  for h in "${WEB_HOSTS[@]}"; do [[ "$host" == "$h" ]] && ok=true; done
+  $ok || die "Only these hosts can be scanned: ${WEB_HOSTS[*]} (WEB_HOSTS in bin/security)."
+
+  local target="$url"
+  if [[ "$host" == localhost || "$host" == 127.0.0.1 ]]; then
+    # From inside the container, this Mac is host.docker.internal.
+    target="${url/$host/host.docker.internal}"
+  else
+    [[ -t 0 ]] || die "Run this in your own terminal: it asks you to confirm Simon has agreed."
+    echo "ZAP will crawl $host for up to two minutes with 2 threads, following links only"
+    echo "(no forms are filled in or submitted, so no sign-ins or emails), then run its"
+    echo "passive checks on the pages that came back."
+    local answer
+    read -rp "Has Simon agreed to this scan of $host? Type yes to go on: " answer
+    [[ "$answer" == "yes" ]] || die "Not scanned."
+  fi
+
+  need_docker
+  start_run web
+  echo "web_target=$url" >> "$RUN/run.txt"
+  # ZAP runs as its own user, so its output folder must be writable by it.
+  chmod 777 "$RUN"
+  # -m 2: crawl for at most 2 minutes; -T 10: stop after 10 minutes whatever
+  # happens; -I: warnings don't count as a failure. The crawler follows links
+  # only: forms are never filled in or submitted (no sign-ins, no reset emails).
+  # --autooff: ZAP's Automation Framework plan ignores those -config settings.
+  step zap zap.json docker run --rm --security-opt no-new-privileges -v "$RUN:/zap/wrk" "$ZAP_IMAGE" \
+    zap-baseline.py --autooff -t "$target" -m 2 -T 10 -I -J zap.json -r zap.html \
+    -z "-config spider.thread=2 -config spider.processform=false -config spider.postform=false"
+  chmod 755 "$RUN"
+  echo
+  ruby "$DIR/security_summary.rb" "$RUN"
+  exit "$FAILED"
+}
+
+cmd_summary() {
+  local run="$ROOT/${1:-latest}"
+  [[ -d "$run" ]] || die "No run at $run"
+  ruby "$DIR/security_summary.rb" "$run"
+}
+
+cmd_pull() {
+  need_docker
+  local image
+  for image in "$GITLEAKS_IMAGE" "$OSV_IMAGE" "$SEMGREP_IMAGE" "$SYFT_IMAGE" "$GRYPE_IMAGE"; do
+    say "$image"
+    docker pull -q "$image" >/dev/null
+  done
+  say "Done. ZAP's image (3.6 GB) downloads the first time you run bin/security web."
+}
+
+command="${1:-help}"
+case "$command" in
+  help|-h|--help) sed -n '2,/^[^#]/p' "$0" | sed -n 's/^# \{0,1\}//p' ;;
+  summary) shift; cmd_summary "$@" ;;
+  pull) cmd_pull ;;
+  web) shift; cmd_web "$@" ;;
+  *) cmd_run "$@" ;;
+esac

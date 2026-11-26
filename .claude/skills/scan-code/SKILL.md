@@ -61,7 +61,10 @@ Paths below are relative to the workspace root
      first line of the error.
    - RuboCop: `ruby -rjson -e 'p JSON.parse(File.read("Axis-Sonar/reports/rubocop.json"))["summary"]'`.
    - Brakeman: the number of entries in `issues` in `Axis-Sonar/reports/brakeman.json`.
-   - The quality gate: the `QUALITY GATE STATUS:` line (`PASSED` or `FAILED`).
+   - The quality gate: the `QUALITY GATE STATUS:` line (`PASSED` or `FAILED`). The
+     scan then saves SonarQube's results to `Axis-Sonar/reports/sonar.json`
+     (`bin/sonar export`): the gate's conditions, ratings and issues. `npm run -s sonar`
+     in `Axis-UI-Testing/` prints them in words.
    - Any `✗` line from bin/sonar, `ERROR` from the scanner, or a `401`.
 
 5. **Report** in a short message:

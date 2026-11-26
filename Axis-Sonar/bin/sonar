@@ -4,12 +4,17 @@
 #   bin/sonar up                 start the local server (http://localhost:9000)
 #   bin/sonar setup              one-off: admin password, project, token -> .env.sonar
 #   bin/sonar scan [--system] [--skip-tests]
-#                                reports below, then send the analysis
+#                                reports below, send the analysis, then export
+#                                (starts the server first if it isn't running)
 #   bin/sonar reports [--system] [--skip-tests]
 #                                only write the reports SonarQube imports:
 #                                  reports/coverage/coverage.json  (tests)
 #                                  reports/rubocop.json            (RuboCop)
 #                                  reports/brakeman.json           (Brakeman)
+#                                  reports/tests.log               (the test run's output)
+#   bin/sonar export             save SonarQube's results (quality gate, measures,
+#                                open issues, hotspots, history) to reports/sonar.json,
+#                                for tools that have no token (Axis-UI-Testing's page)
 #   bin/sonar token NAME         print a new analysis token
 #   bin/sonar open               open the project dashboard
 #   bin/sonar logs               follow the server log
@@ -23,7 +28,8 @@
 # and SimpleCov is loaded from coverage.rb, not from Axis-ERP's test_helper.
 # Another checkout can be analysed with AXIS_DIR=/path/to/axis bin/sonar scan.
 #
-# Env (read from .env.sonar): SONAR_HOST_URL, SONAR_TOKEN.
+# Env (read from .env.sonar): SONAR_HOST_URL, SONAR_TOKEN, and optionally
+# SONAR_READ_TOKEN (a user token, so export can also read hotspots and history).
 # Needs: Docker (OrbStack), brew install sonar-scanner, Axis-ERP's Ruby (rbenv).
 # Full guide: README.md
 set -euo pipefail
@@ -199,8 +205,9 @@ cmd_reports() {
     say "Tests with coverage (bin/rails $task) …"
     # A failing test still leaves good coverage for everything else, so it
     # warns, not stops.
+    # Its output is also kept in reports/tests.log, for the test counts in reports/sonar.json.
     in_axis env SONAR_COVERAGE_DIR="$REPORTS/coverage" \
-      ruby -rbundler/setup -r"$DIR/coverage.rb" bin/rails "$task" \
+      ruby -rbundler/setup -r"$DIR/coverage.rb" bin/rails "$task" 2>&1 | tee "$REPORTS/tests.log" \
       || warn "Some tests failed; coverage is from the tests that ran."
     [[ -f "$REPORTS/coverage/coverage.json" ]] || die "The test run wrote no reports/coverage/coverage.json."
   fi
@@ -222,8 +229,12 @@ cmd_reports() {
 
 cmd_scan() {
   [[ -n "${SONAR_TOKEN:-}" ]] || die "No SONAR_TOKEN. Run bin/sonar setup first (or set it in $ENV_FILE)."
-  [[ "$(server_status)" == "UP" ]] || die "SonarQube isn't up at $SONAR_HOST_URL. Start it with: bin/sonar up"
+  [[ "$(server_status)" == "UP" ]] || cmd_up
   command -v sonar-scanner >/dev/null || die "Install the scanner first: brew install sonar-scanner"
+  # What is scanned, for reports/sonar.json (the export reads it back).
+  mkdir -p "$REPORTS"
+  { echo "started=$(date '+%-d %b %Y, %-I:%M %p')"; echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "commit=$(git -C "$AXIS" log -1 --format='%h (%ad) %s' --date=short)"; echo "options=$*"; } > "$REPORTS/sonar-scan.txt"
   cmd_reports "$@"
   say "Sending the analysis to $SONAR_HOST_URL …"
   (cd "$AXIS" && SONAR_HOST_URL="$SONAR_HOST_URL" sonar-scanner \
@@ -235,7 +246,18 @@ cmd_scan() {
     -Dsonar.externalIssuesReportPaths="$REPORTS/brakeman.json" \
     -Dsonar.qualitygate.wait=true) \
     || warn "The analysis finished with the quality gate failing, or the scanner failed (see above)."
+  # The scanner waited for SonarQube to finish (qualitygate.wait), so the results are ready.
+  cmd_export || warn "The results could not be saved to reports/sonar.json (see above)."
   say "Dashboard: $SONAR_HOST_URL/dashboard?id=$PROJECT_KEY"
+}
+
+# Saves SonarQube's results to reports/sonar.json (sonar_export.rb). Only reads
+# from SonarQube. The token reaches the script in its environment, not its arguments.
+cmd_export() {
+  [[ -n "${SONAR_TOKEN:-}" ]] || die "No SONAR_TOKEN. Run bin/sonar setup first (or set it in $ENV_FILE)."
+  [[ "$(server_status)" == "UP" ]] || die "SonarQube isn't up at $SONAR_HOST_URL. Start it with: bin/sonar up"
+  mkdir -p "$REPORTS"
+  SONAR_TOKEN="$SONAR_TOKEN" SONAR_READ_TOKEN="${SONAR_READ_TOKEN:-}" ruby "$DIR/sonar_export.rb" "$SONAR_HOST_URL" "$PROJECT_KEY" "$AXIS" "$REPORTS"
 }
 
 # --- dispatch ------------------------------------------------------------------
@@ -251,6 +273,7 @@ case "$command" in
   token) cmd_token "$@" ;;
   reports) cmd_reports "$@" ;;
   scan) cmd_scan "$@" ;;
+  export) cmd_export ;;
   help|-h|--help) sed -n '2,/^[^#]/p' "$0" | sed -n 's/^# \{0,1\}//p' ;;
   *) die "Unknown command: $command (bin/sonar help)" ;;
 esac

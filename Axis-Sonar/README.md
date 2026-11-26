@@ -13,9 +13,12 @@ token), `Gemfile.lock` (rebuilt on every run) and `reports/`.
 ```sh
 git -C ../Axis-ERP pull          # Simon's latest (never conflicts: nothing here edits it)
 bin/sonar up                     # only if the server isn't running (OrbStack must be)
-bin/sonar scan                   # gems, tests with coverage, RuboCop, Brakeman, analysis
+bin/sonar scan                   # gems, tests with coverage, RuboCop, Brakeman, analysis, export
 bin/sonar open                   # dashboard: http://localhost:9000/dashboard?id=xzibit-axis
+bin/sonar export                 # save the results to reports/sonar.json (scan does this itself)
 ```
+
+`bin/sonar scan` starts the server first if it isn't running.
 
 From Claude Code (in a session started in `Xzibit_Workspace/`), `/scan-code`
 does all of this and reports the results; `/scan-code pull` updates Axis-ERP
@@ -23,6 +26,27 @@ first, and `/scan-code --skip-tests` is the quick version.
 
 `bin/sonar scan --skip-tests` reuses the last coverage; `--system` adds the
 system tests (needs Chrome). `bin/sonar help` lists everything.
+
+## Results for other tools (`bin/sonar export`)
+
+SonarQube needs the token for every result, and the token stays here. So
+`bin/sonar export` (run at the end of every `bin/sonar scan` too) reads the
+results with it and saves them to `reports/sonar.json`: the quality gate, the
+measures, every open issue with its rule's name, the hotspots to review, the
+tests of the last test run and what the last scan scanned. Who wrote each line
+(author, assignee) is left out. Tools without the token read that file: the
+**SonarQube** page of `../Axis-UI-Testing` (`npm run ui` there) and
+`npm run sonar` there. Each export after a new analysis also adds a line to
+`reports/sonar-history.jsonl`, for a trend.
+
+The analysis token `bin/sonar setup` makes may send scans but not read
+everything: the hotspot list, the past analyses and SonarQube's own history
+are refused (HTTP 403), so the export leaves them out and lists them under
+`unreadable`. The page still shows the hotspot count, and builds its own trend
+from `reports/sonar-history.jsonl`. To read those too, make a **user** token
+in SonarQube (My Account, Security, Generate Tokens, type User token) and add
+it to `.env.sonar` yourself as `SONAR_READ_TOKEN=...`; the export then reads
+with it.
 
 ## Security reports
 
@@ -48,6 +72,10 @@ open reports/security/latest     # the folder with every report
 
 `scan` is `code gems secrets`. Commands combine into one run, for example
 `bin/security code gems`. Each tool's output is in `<tool>.log` in the run folder.
+
+The **Security scans** page of `../Axis-UI-Testing` (`npm run ui` there) starts
+the same scans (never `web`) and shows what every run found, read from
+`reports/security/` in place; `npm run security` there prints it in Terminal.
 
 **How the scans are kept safe**
 
@@ -97,13 +125,14 @@ open reports/security/latest     # the folder with every report
 | `bin/sonar` | Every SonarQube command. Runs Ruby inside `Axis-ERP`, with this folder's Gemfile |
 | `bin/security` | Every security report command, and the pinned scanner images |
 | `security_summary.rb` | Turns one security run's reports into its `summary.md` |
+| `sonar_export.rb` | `bin/sonar export`: SonarQube's results into `reports/sonar.json` and `reports/sonar-history.jsonl` |
 | `compose.yml` | The server: SonarQube Community Build plus its own Postgres, on 127.0.0.1 only |
 | `sonar-project.properties` | What's analysed, excluded, and left out of coverage (paths relative to `Axis-ERP`) |
 | `Gemfile` | `Axis-ERP`'s Gemfile plus SimpleCov |
 | `Gemfile.lock` | Copy of `Axis-ERP`'s lock, refreshed on every run, plus SimpleCov |
 | `coverage.rb` | Starts SimpleCov before Rails, instead of editing `test_helper.rb` |
-| `.env.sonar` | `SONAR_HOST_URL` and the analysis token. Owner-only, never share |
-| `reports/` | Output of each run: `coverage/` (open `coverage/index.html`), `rubocop.json`, `brakeman.json`, scanner work files, and `security/` (one folder per `bin/security` run) |
+| `.env.sonar` | `SONAR_HOST_URL`, the analysis token and optionally `SONAR_READ_TOKEN`. Owner-only, never share |
+| `reports/` | Output of each run: `coverage/` (open `coverage/index.html`), `rubocop.json`, `brakeman.json`, `tests.log` (the last test run's output), `sonar-scan.txt` (what the last scan scanned), `sonar.json` and `sonar-history.jsonl` (`bin/sonar export`), scanner work files, and `security/` (one folder per `bin/security` run) |
 
 ## How it leaves Axis-ERP alone
 

@@ -1,6 +1,6 @@
 # Xzibit_Workspace
 
-This folder holds the Axis repos side by side so one Claude session can work across them. The folder itself is a small git repo (`icodebuster/xzibit-workspace`) that tracks only this file, `.claude/settings.json`, `.gitignore`, `repos.txt`, `setup.sh`, `README.md`, `Xzibit_Workspace.code-workspace`, `.vscode/settings.json`, the workspace skills in `.claude/skills/` and the `Axis-Sonar/` setup (not its token, lock or reports). Each project folder is its own git repo, ignored here, with its own `CLAUDE.md`, which loads when Claude first reads a file in that folder.
+This folder holds the Axis repos side by side so one Claude session can work across them. The folder itself is a small git repo (`icodebuster/xz-workspace`) that tracks only this file, `.claude/settings.json`, `.gitignore`, `repos.txt`, `setup.sh`, `README.md`, `Xzibit_Workspace.code-workspace`, `.vscode/settings.json`, the workspace skills in `.claude/skills/` and the `Axis-Sonar/` setup (not its token, lock or reports). Each project folder is its own git repo, ignored here, with its own `CLAUDE.md`, which loads when Claude first reads a file in that folder.
 
 Each folder's own `CLAUDE.md` is the authority for that folder. This file is only the map and the cross-folder rules: never copy a folder's rules up here, point to them.
 
@@ -11,7 +11,7 @@ Each folder's own `CLAUDE.md` is the authority for that folder. This file is onl
 | `Axis-ERP/` | Axis source (Rails), built by Simon (Launch Assembly) | `xzibit-apps/Axis-ERP` | Read only. Never edit, commit or push |
 | `Axis-Docs/` | PRDs and the Axis Confluence space. JK works on the `JK-WIP` branch; Joel's work is the `Joel-WIP` branch of this same repo | `xzibit-apps/Axis-Docs` | Write, following `Axis-Docs/CLAUDE.md` and the `prd-writer` skill |
 | `Axis-UI-Testing/` | Playwright UI tests for axis-dev | `icodebuster/Axis-UI-Testing` | Write and run, following its Rules section |
-| `Axis-UI-Reference/` | Axis UI prototype (Vue) and UI kit: the reference for expected UI | see `repos.txt` | Read only unless asked |
+| `Axis-UI-Kit/` | Axis UI prototype (Vue) and UI kit: the reference for expected UI | see `repos.txt` | Read only unless asked |
 | `WhipIT/` | WhipIT 3 tooling, Atlas and WhipIT to Axis migration docs | `icodebuster/xz-whipit` | Write, following `WhipIT/CLAUDE.md` |
 | `Axis-Sonar/` | Local SonarQube and security reports for `Axis-ERP/`, both run from outside without editing it: `bin/sonar scan` (run with `/scan-code`) and `bin/security scan` (Brakeman, Semgrep, bundler-audit, OSV-Scanner, Gitleaks; `image` adds Syft and Grype). See its `README.md` | this workspace repo (`.env.sonar`, `Gemfile.lock` and `reports/` ignored) | Write and run. Never read, print or copy its `.env.sonar`. Never print secret values from `reports/security/*/gitleaks.json`. `bin/security web` only in JK's terminal, never production. Axis-UI-Testing's Security scans and SonarQube pages start these scans and read their results (branch `security-scans`; SonarQube's through `reports/sonar.json`, which `bin/sonar export` saves with the token so the kit never needs it), never `web` |
 | `_handoff/` | Files passed between folders (route lists, change summaries, test summaries) | not in git | Write. Nothing secret, no client details |
@@ -34,14 +34,14 @@ There is one copy of Simon's code, `Axis-ERP/`. No repo here holds it as a submo
 ## Starting a session
 
 - **Cross-folder work** (code to tests, code to docs, WhipIT data into tests or docs): start Claude in `Xzibit_Workspace/`.
-- **Work inside one folder** (a long test-building session, PRD writing): start Claude inside that folder. Its own `.claude/settings.json` (permissions, hooks such as the doc-name check in `Axis-UI-Reference/`) only applies when the session starts there. This file still loads, because Claude reads `CLAUDE.md` files in parent folders.
+- **Work inside one folder** (a long test-building session, PRD writing): start Claude inside that folder. Its own `.claude/settings.json` (permissions, hooks such as the doc-name check in `Axis-UI-Kit/`) only applies when the session starts there. This file still loads, because Claude reads `CLAUDE.md` files in parent folders.
 
 ## Cross-folder workflows
 
 ### New feature from Simon -> UI tests
 1. In `Axis-ERP/`, find the routes and forms for the feature (`config/routes.rb`, the controllers and views). Note the commit (`git -C Axis-ERP log -1 --oneline`).
 2. Write `_handoff/routes-<feature>-<YYYY-MM-DD>.json`: `[{ "name": "...", "url": "...", "notes": "..." }]`, with the commit in the first entry's notes.
-3. In `Axis-UI-Testing/`, add or update scenario files as its `CLAUDE.md` describes (`npm run inventory` for the page list), compare against `Axis-UI-Reference/` where a look is checked, then dry run.
+3. In `Axis-UI-Testing/`, add or update scenario files as its `CLAUDE.md` describes (`npm run inventory` for the page list), compare against `Axis-UI-Kit/` where a look is checked, then dry run.
 
 ### Bring Joel's changes into Axis-Docs
 1. `git -C Axis-Docs fetch origin Joel-WIP`. Never pull or merge it into the current branch without asking.
@@ -58,4 +58,4 @@ Run WhipIT scripts from inside `WhipIT/` (they resolve paths from the repo root)
 
 ## Machines
 
-This workspace is used on JK's MacBook and a Mac mini, both at `/Users/JK/_Work/Xzibit/40_Code/Xzibit_Workspace`. Secrets (`.env` files, `.auth/`, Keychain entries) and Claude's own session history stay on each machine. The Axis-UI-Testing 8:15 am nightly run is on the MacBook only: never run `npm run nightly:on` on the Mac mini.
+This workspace is used on JK's MacBook, at `/Users/JK/_Work/Xzibit/40_Code/Xzibit_Workspace`, and on the office Mac mini (Tailscale name `xz-macmini`, macOS user `xzibitcontainer`), at `/Users/xzibitcontainer/_Work/Xzibit/40_Code/Xzibit_Workspace`. Write paths as `~/_Work/...` or relative, never with a user name. Setting up and reaching the mini: `Axis-UI-Testing/docs/tailscale-setup.md`. Secrets (`.env` files, `.auth/`, Keychain entries) and Claude's own session history stay on each machine. The Axis-UI-Testing 8:15 am nightly run is on the MacBook only: never run `npm run nightly:on` on the Mac mini.

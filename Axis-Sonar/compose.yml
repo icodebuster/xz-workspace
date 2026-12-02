@@ -19,6 +19,9 @@ services:
     # Pinned: an upgrade migrates the database and can't be rolled back, so
     # move the tag on purpose (back up the db volume first). Tags:
     # https://hub.docker.com/_/sonarqube/tags?name=community
+    # Stay on 26.9: from 26.11 the Community Build no longer includes the Ruby
+    # analyzer, so most of Axis (Rails) would go unanalysed and its issues close.
+    # Tried 1 Dec 2026 and rolled back. See README, "Server and history".
     image: sonarqube:26.9.0.129388-community
     depends_on:
       db:
@@ -30,6 +33,10 @@ services:
       # The embedded Elasticsearch refuses to boot when the Docker VM's
       # vm.max_map_count is under 524288. Fine for a single-user local server.
       SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+      # No update check, so no "get the latest Community Build" banner: this
+      # server stays on 26.9 on purpose (see the image pin above). Also stops
+      # the Marketplace looking for plugin updates; nothing here uses it.
+      SONAR_UPDATECENTER_ACTIVATE: "false"
     ports:
       - "127.0.0.1:${SONAR_PORT:-9000}:9000"
     volumes:

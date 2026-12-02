@@ -30,7 +30,7 @@ else and say what's allowed.
 ## Steps
 
 Paths below are relative to the workspace root
-(`/Users/JK/_Work/Xzibit/40_Code/Xzibit_Workspace`). Use absolute paths in commands.
+(`~/_Work/Xzibit/40_Code/Xzibit_Workspace`: `/Users/JK/...` on the MacBook, `/Users/xzibitcontainer/...` on the Mac mini). Use absolute paths in commands, with this machine's home folder.
 
 1. **Preflight**, in one Bash call, and stop with a clear message on the first failure:
    - `test -f Axis-Sonar/.env.sonar`. If it's missing, tell JK to copy the token in

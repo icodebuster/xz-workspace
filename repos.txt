@@ -4,5 +4,5 @@
 Axis-ERP            git@github.com:xzibit-apps/Axis-ERP.git
 Axis-Docs           git@github.com:xzibit-apps/Axis-Docs.git
 Axis-UI-Testing     git@github.com:icodebuster/Axis-UI-Testing.git
-Axis-UI-Reference   git@github.com:icodebuster/Axis-UI-Reference.git
+Axis-UI-Kit         git@github.com:icodebuster/Axis-UI-Kit.git
 WhipIT              git@github.com:icodebuster/xz-whipit.git

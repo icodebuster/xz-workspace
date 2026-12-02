@@ -13,20 +13,20 @@ This repo tracks only the workspace's own files:
 | `.gitignore` | Keeps the project repos, `_handoff/` and machine-only files out of this repo |
 | `Xzibit_Workspace.code-workspace`, `.vscode/settings.json` | The VS Code workspace: every repo as its own root |
 
-The project folders (`Axis-ERP`, `Axis-Docs`, `Axis-UI-Testing`, `Axis-UI-Reference`, `WhipIT`) are separate repos and are git-ignored here, as is `_handoff/`.
+The project folders (`Axis-ERP`, `Axis-Docs`, `Axis-UI-Testing`, `Axis-UI-Kit`, `WhipIT`) are separate repos and are git-ignored here, as is `_handoff/`.
 
 ## Set up on a new Mac
 
 ```sh
-mkdir -p /Users/JK/_Work/Xzibit/40_Code
-cd /Users/JK/_Work/Xzibit/40_Code
-git clone git@github.com:icodebuster/xzibit-workspace.git Xzibit_Workspace
+mkdir -p ~/_Work/Xzibit/40_Code
+cd ~/_Work/Xzibit/40_Code
+git clone git@github.com:icodebuster/xz-workspace.git Xzibit_Workspace
 cd Xzibit_Workspace
 brew install git-extras        # once per Mac, for git bulk
 ./setup.sh
 ```
 
-Then do the by-hand steps `setup.sh` prints (secrets and installs). Keep the same path on every Mac: some CLAUDE.md files use absolute paths.
+Then do the by-hand steps `setup.sh` prints (secrets and installs). Keep the same path under the home folder on every Mac (`~/_Work/Xzibit/40_Code/Xzibit_Workspace`). The user name differs: `/Users/JK` on the MacBook, `/Users/xzibitcontainer` on the Mac mini.
 
 ## Every day
 

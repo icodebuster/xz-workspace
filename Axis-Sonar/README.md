@@ -162,8 +162,18 @@ quality gate "Sonar way" (judges code changed in the last 30 days).
   `docker compose -f compose.yml down -v`, delete `.env.sonar`, then
   `bin/sonar up` and `bin/sonar setup`.
 - Upgrading: back up first
-  (`docker compose -f compose.yml exec db pg_dump -U sonar sonar > sonarqube-backup.sql`),
-  then change the pinned `sonarqube:` tag in `compose.yml` and run `bin/sonar up`.
+  (`docker compose -f compose.yml exec -T db pg_dump -U sonar sonar > reports/backups/sonarqube-<version>.sql`,
+  git-ignored), then change the pinned `sonarqube:` tag in `compose.yml` and run
+  `bin/sonar up`. If it stops at `DB_MIGRATION_NEEDED`, start the migration with
+  `curl -X POST http://localhost:9000/api/system/migrate_db`. A migrated database
+  can't be opened by the older version again: going back means restoring the backup.
+- **Stay on 26.9 for now.** From 26.11 the Community Build no longer includes the
+  Ruby analyzer ([release notes](https://docs.sonarsource.com/sonarqube-community-build/server-update-and-maintenance/release-notes)),
+  so most of Axis goes unanalysed, RuboCop and coverage aren't imported, and the
+  Ruby issues close on the next scan. Ruby is now a community plugin from GitHub,
+  not vetted here. Tried on 1 Dec 2026 and rolled back from the backup. The
+  "latest Community Build" banner is turned off (`SONAR_UPDATECENTER_ACTIVATE:
+  "false"` in `compose.yml`); remove that line to see new versions again.
 
 ## On another Mac (the Mac mini)
 

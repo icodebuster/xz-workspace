@@ -58,6 +58,6 @@ cat <<'EOF'
 Still to do by hand on this machine (never in git):
   - WhipIT: scripts/.env and scripts/.env.dev
   - Axis-UI-Testing: npm install, then .env or the Keychain entry (service axis-ui-testing)
-  - Axis-UI-Reference: npm install
+  - Axis-UI-Kit: npm install
   - Nightly test run: MacBook only. Never run npm run nightly:on on the Mac mini
 EOF
